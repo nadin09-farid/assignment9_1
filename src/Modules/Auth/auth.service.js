@@ -8,6 +8,8 @@ import CryptoJS from "crypto-js";
 import { RoleEnum } from "../../Common/Enums/user.enum.js";
 import { generateToken, getSignature } from "../../Common/Security/token.js";
 import { TokenType } from "../../Common/Enums/token.enum.js";
+import { sendEmail } from "../../Common/Service/email.service.js";
+import { decryptData, encryptData, generateKeyPair } from "../../Common/Security/asymmetric.js";
 
 export async function signup(bodyData) {
     const { email } = bodyData;
@@ -30,13 +32,76 @@ export async function signup(bodyData) {
 
     bodyData.phone = phoneEncrypted;
 
+    // generate OTP
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+
+    const hashedOtp = await hashOperation({ plainText: otp });
+
+    bodyData.otp = hashedOtp;
+    bodyData.otpExpires = Date.now() + 10 * 60 * 1000;
+
+
     const result = await DBRepo.create({
         model: UserModel,
         insertedData: bodyData,
     });
-    return result;
+
+    // send email
+    await sendEmail({
+        to: email,
+        subject: "Verify your email",
+        text: `Your OTP code is: ${otp}`
+    });
+
+       // asymmetric usage : 
+    const { publicKey, privateKey } = generateKeyPair();
+
+    const encrypted = encryptData(publicKey, bodyData.phone);
+
+    const decrypted = decryptData(privateKey, encrypted);
+
+    console.log("Encrypted:", encrypted);
+    console.log("Decrypted:", decrypted);
+
+    return { message: "Signup successful, check your email for OTP", result };
+
 
 };
+
+export async function verifyOTP(bodyData) {
+
+    const { email, otp } = bodyData;
+
+    const user = await DBRepo.findOne({
+        model: UserModel,
+        filters: { email }
+    });
+
+    if (!user) {
+        return notFoundException("User not found");
+    }
+
+    if (Date.now() > user.otpExpires) {
+        return conflictException("OTP expired");
+    }
+
+    const isMatch = await compareOperation({
+        plainValue: otp,
+        hashedValue: user.otp
+    });
+
+    if (!isMatch) {
+        return conflictException("Invalid OTP");
+    }
+
+    user.confirmEmail = true;
+    user.otp = null;
+    user.otpExpires = null;
+
+    await user.save();
+
+    return { message: "Email verified successfully" };
+}
 
 export async function login(bodyData, url) {
 
@@ -58,36 +123,36 @@ export async function login(bodyData, url) {
     }
 
 
-    const {accessSignature , refreshSignature} = getSignature(user.role);
+    const { accessSignature, refreshSignature } = getSignature(user.role);
 
     const access_token = generateToken({
-        signature : accessSignature , 
+        signature: accessSignature,
         options: {
-            audience : [user.role , TokenType.access] , 
-            expiresIn : 60 * 15,
-            subject : user._id.toString(),
-    },  
+            audience: [user.role, TokenType.access],
+            expiresIn: 60 * 15,
+            subject: user._id.toString(),
+        },
     });
 
     const refresh_token = generateToken({
-        signature : refreshSignature , 
+        signature: refreshSignature,
         options: {
-            audience : [user.role , TokenType.refresh] , 
-            expiresIn : "1y",
-            subject : user._id.toString(),
-    },  
+            audience: [user.role, TokenType.refresh],
+            expiresIn: "1y",
+            subject: user._id.toString(),
+        },
     });
-        //    , {
-        //     noTimestamp : true,
-        //     subject: user._id.toString() ,
-        //     expiresIn : 30,
-        //     notBefore : 30,
-        //     issuer : url , 
-        //     audience: ['order_server' , 'email_server'],    
-        // }
-    
+    //    , {
+    //     noTimestamp : true,
+    //     subject: user._id.toString() ,
+    //     expiresIn : 30,
+    //     notBefore : 30,
+    //     issuer : url , 
+    //     audience: ['order_server' , 'email_server'],    
+    // }
 
 
-    return {access_token , refresh_token};
+
+    return { access_token, refresh_token };
 
 }
